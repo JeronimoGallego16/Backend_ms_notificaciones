@@ -85,6 +85,38 @@ válido `X-Service-Token`, `503` si falta `GMAIL_SENDER` y `502` si falla Gmail.
 Este servicio solo retransmite el enlace recibido; no genera, valida ni guarda
 tokens. No se debe registrar el enlace ni el header de autenticación.
 
+## Notificaciones de eventos de partido
+
+El backend de seguridad puede solicitar el envío de notificaciones por evento:
+
+```http
+POST /internal/email/match-event
+X-Service-Token: <secreto-compartido>
+Content-Type: application/json
+
+{
+  "event_type": "MATCH_CREATED",
+  "match_id": 123,
+  "recipients": [
+    { "user_id": 1, "email": "usuario@ejemplo.com" }
+  ],
+  "context": {
+    "homeTeam": "Local",
+    "awayTeam": "Visitante",
+    "annotationId": 10,
+    "score": "2-1"
+  }
+}
+```
+
+`event_type` permitido: `MATCH_CREATED`, `ANNOTATION_REGISTERED`,
+`MATCH_RESULT_REGISTERED`. Los destinatarios se deduplican por correo
+(case-insensitive). La ruta responde `202` con `{"accepted": <n>}` (número de
+correos aceptados por Gmail), `400` si `event_type` no es soportado, `401` si
+falta o no es válido `X-Service-Token`, `503` si falta `GMAIL_SENDER` y `502`
+si falla el envío por Gmail. No se registran tokens ni correos sensibles.
+
+
 Spring y FastAPI deben tener configurado el mismo secreto:
 
 ```text

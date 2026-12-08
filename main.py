@@ -22,7 +22,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import httplib2
 from fastapi import FastAPI, Header, HTTPException, status
@@ -127,6 +127,22 @@ class PasswordRecoveryRequest(BaseModel):
     recovery_url: str = Field(..., alias="recoveryUrl", min_length=1)
 
 
+class MatchEventRecipient(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: int | None = Field(default=None, alias="userId")
+    email: str = Field(..., min_length=3, description="Correo del destinatario")
+
+
+class MatchEventEmailRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    event_type: str = Field(..., min_length=1, alias="eventType")
+    match_id: int = Field(..., alias="matchId")
+    recipients: list[MatchEventRecipient] = Field(default_factory=list)
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
 @dataclass
 class TwoFactorChallenge:
     email: str
@@ -147,6 +163,21 @@ def _configured_service_token() -> str:
         return SHARED_SERVICE_TOKEN_FILE.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def require_service_token(x_service_token: str | None) -> None:
+    configured_token = _configured_service_token()
+    if (
+        not x_service_token
+        or not configured_token
+        or not secrets.compare_digest(
+            x_service_token.encode("utf-8"), configured_token.encode("utf-8")
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Credencial de servicio inválida",
+        )
 
 
 def _hash_code(challenge_id: str, email: str, code: str) -> str:
@@ -280,24 +311,111 @@ def verify_two_factor(request: TwoFactorVerification) -> dict[str, bool]:
     return verify_two_factor_code(request)
 
 
+def _normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def _context_value(context: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = context.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def _team_label(context: dict[str, Any], name_keys: tuple[str, ...], id_keys: tuple[str, ...], fallback: str) -> str:
+    name = _context_value(context, *name_keys)
+    if name is not None:
+        return str(name)
+    team_id = _context_value(context, *id_keys)
+    if team_id is not None:
+        return f"Equipo {team_id}"
+    return fallback
+
+
+def _build_match_event_content(
+    event_type: str, match_id: int, context: dict[str, Any]
+) -> tuple[str, str, str]:
+    safe_match_id = html.escape(str(match_id), quote=True)
+    home = html.escape(_team_label(context, ("homeTeamName", "homeTeam", "home_team"), ("homeTeamId", "home_team_id"), "Equipo local"), quote=True)
+    away = html.escape(_team_label(context, ("awayTeamName", "awayTeam", "away_team"), ("awayTeamId", "away_team_id"), "Equipo visitante"), quote=True)
+
+    if event_type == "MATCH_CREATED":
+        subject = f"Partido programado: {home} vs {away}"
+        text = (
+            f"Se programo un nuevo partido.\n\n"
+            f"Partido: {match_id}\n"
+            f"Local: {home}\n"
+            f"Visitante: {away}\n"
+        )
+        body = f"""
+    <html>
+      <body style="font-family:Arial,sans-serif;color:#172033;">
+        <h1>Partido programado</h1>
+        <p>Se programo un nuevo partido.</p>
+        <p><strong>Partido:</strong> {safe_match_id}</p>
+        <p><strong>Local:</strong> {home}</p>
+        <p><strong>Visitante:</strong> {away}</p>
+      </body>
+    </html>
+    """
+        return subject, text, body
+
+    if event_type == "ANNOTATION_REGISTERED":
+        annotation_id = html.escape(str(_context_value(context, "annotationId", "annotation_id") or "N/D"), quote=True)
+        subject = f"Anotacion en {home} vs {away}"
+        text = (
+            f"Se registro una anotacion en el partido.\n\n"
+            f"Partido: {match_id}\n"
+            f"Equipos: {home} vs {away}\n"
+            f"Anotacion: {_context_value(context, 'annotationId', 'annotation_id') or 'N/D'}\n"
+        )
+        body = f"""
+    <html>
+      <body style="font-family:Arial,sans-serif;color:#172033;">
+        <h1>Anotacion registrada</h1>
+        <p>Se registro una anotacion en el partido.</p>
+        <p><strong>Partido:</strong> {safe_match_id}</p>
+        <p><strong>Equipos:</strong> {home} vs {away}</p>
+        <p><strong>Anotacion:</strong> {annotation_id}</p>
+      </body>
+    </html>
+    """
+        return subject, text, body
+
+    home_score = _context_value(context, "homeScore", "home_score")
+    away_score = _context_value(context, "awayScore", "away_score")
+    if home_score is not None and away_score is not None:
+        score = f"{home} {home_score} - {away_score} {away}"
+    else:
+        score = str(_context_value(context, "score", "result") or "N/D")
+    safe_score = html.escape(score, quote=True)
+    subject = f"Resultado final: {home} vs {away}"
+    text = (
+        f"Se registro el resultado final del partido.\n\n"
+        f"Partido: {match_id}\n"
+        f"Resultado: {score}\n"
+    )
+    body = f"""
+    <html>
+      <body style="font-family:Arial,sans-serif;color:#172033;">
+        <h1>Resultado final registrado</h1>
+        <p>Se registro el resultado final del partido.</p>
+        <p><strong>Partido:</strong> {safe_match_id}</p>
+        <p><strong>Resultado:</strong> {safe_score}</p>
+      </body>
+    </html>
+    """
+    return subject, text, body
+
+
 @app.post("/internal/email/password-recovery", status_code=status.HTTP_202_ACCEPTED)
 def send_password_recovery_email(
     request: PasswordRecoveryRequest,
     service_token: str | None = Header(default=None, alias="X-Service-Token"),
 ) -> dict[str, str]:
     logger.info("Password recovery request received")
-    configured_token = _configured_service_token()
-    if (
-        not service_token
-        or not configured_token
-        or not secrets.compare_digest(
-            service_token.encode("utf-8"), configured_token.encode("utf-8")
-        )
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Credencial de servicio inválida",
-        )
+    require_service_token(service_token)
     logger.info("Password recovery service credential accepted")
 
     if not SENDER:
@@ -343,6 +461,68 @@ def send_password_recovery_email(
 
     logger.info("Gmail API accepted password recovery message")
     return {"message": "Gmail API accepted password recovery message"}
+
+
+@app.post("/internal/email/match-event", status_code=status.HTTP_202_ACCEPTED)
+def send_match_event_email(
+    request: MatchEventEmailRequest,
+    service_token: str | None = Header(default=None, alias="X-Service-Token"),
+) -> dict[str, int]:
+    require_service_token(service_token)
+
+    allowed_event_types = {
+        "MATCH_CREATED",
+        "ANNOTATION_REGISTERED",
+        "MATCH_RESULT_REGISTERED",
+    }
+    if request.event_type not in allowed_event_types:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tipo de evento no soportado",
+        )
+
+    seen: set[str] = set()
+    recipients: list[str] = []
+    for recipient in request.recipients:
+        email = _normalize_email(recipient.email)
+        if not email or email in seen or "@" not in email:
+            continue
+        seen.add(email)
+        recipients.append(email)
+
+    if not SENDER:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Servicio de correo no configurado",
+        )
+
+    subject, text, html_text = _build_match_event_content(
+        request.event_type, request.match_id, request.context
+    )
+
+    accepted = 0
+    for email in recipients:
+        message = create_message(
+            SENDER,
+            email,
+            text,
+            html=html_text,
+            subject=subject,
+        )
+        try:
+            _send_message(message)
+            accepted += 1
+        except Exception as error:
+            logger.error(
+                "Match event email submission failed (%s)",
+                type(error).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="No fue posible enviar la notificación",
+            ) from None
+
+    return {"accepted": accepted}
 
 
 def authenticate_gmail():
