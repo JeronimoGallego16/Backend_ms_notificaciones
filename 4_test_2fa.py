@@ -123,5 +123,32 @@ class TwoFactorTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 400)
 
 
+class MatchEventEmailContentTests(unittest.TestCase):
+    def test_annotation_email_uses_team_names_and_annotation_text(self):
+        subject, text, html = main._build_match_event_content(
+            "ANNOTATION_REGISTERED",
+            12,
+            {
+                "homeTeam": "Local",
+                "awayTeam": "Visitante",
+                "annotationId": 2,
+                "annotationText": "Gol de Local al minuto 35",
+            },
+        )
+
+        self.assertIn("Local vs Visitante", subject)
+        self.assertIn("Equipos: Local vs Visitante", text)
+        self.assertIn("Anotacion: Gol de Local al minuto 35", text)
+        self.assertIn("<strong>Anotacion:</strong> Gol de Local al minuto 35", html)
+        self.assertNotIn("Anotacion: 2", text)
+
+    def test_annotation_email_falls_back_to_id_when_text_is_missing(self):
+        _, text, _ = main._build_match_event_content(
+            "ANNOTATION_REGISTERED", 12, {"annotationId": 2}
+        )
+
+        self.assertIn("Anotacion: 2", text)
+
+
 if __name__ == "__main__":
     unittest.main()

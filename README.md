@@ -95,7 +95,7 @@ X-Service-Token: <secreto-compartido>
 Content-Type: application/json
 
 {
-  "event_type": "MATCH_CREATED",
+  "event_type": "ANNOTATION_REGISTERED",
   "match_id": 123,
   "recipients": [
     { "user_id": 1, "email": "usuario@ejemplo.com" }
@@ -103,8 +103,7 @@ Content-Type: application/json
   "context": {
     "homeTeam": "Local",
     "awayTeam": "Visitante",
-    "annotationId": 10,
-    "score": "2-1"
+    "annotationText": "Gol de Local al minuto 35"
   }
 }
 ```

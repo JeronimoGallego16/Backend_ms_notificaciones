@@ -362,13 +362,16 @@ def _build_match_event_content(
         return subject, text, body
 
     if event_type == "ANNOTATION_REGISTERED":
-        annotation_id = html.escape(str(_context_value(context, "annotationId", "annotation_id") or "N/D"), quote=True)
+        annotation = _context_value(
+            context, "annotationText", "annotation_text"
+        ) or _context_value(context, "annotationId", "annotation_id") or "N/D"
+        safe_annotation = html.escape(str(annotation), quote=True)
         subject = f"Anotacion en {home} vs {away}"
         text = (
             f"Se registro una anotacion en el partido.\n\n"
             f"Partido: {match_id}\n"
             f"Equipos: {home} vs {away}\n"
-            f"Anotacion: {_context_value(context, 'annotationId', 'annotation_id') or 'N/D'}\n"
+            f"Anotacion: {annotation}\n"
         )
         body = f"""
     <html>
@@ -377,7 +380,7 @@ def _build_match_event_content(
         <p>Se registro una anotacion en el partido.</p>
         <p><strong>Partido:</strong> {safe_match_id}</p>
         <p><strong>Equipos:</strong> {home} vs {away}</p>
-        <p><strong>Anotacion:</strong> {annotation_id}</p>
+        <p><strong>Anotacion:</strong> {safe_annotation}</p>
       </body>
     </html>
     """
